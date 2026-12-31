@@ -1,0 +1,365 @@
+(function () {
+  'use strict';
+
+  var APP_NAME = 'UPLOAD & RATE';
+
+  var DEFAULT_THEME = {
+    bg: '#000000', // Dark Black default
+    surface: '#111111',
+    text: '#ffffff',
+    accent: '#ff3b5c'
+  };
+
+  var DEFAULT_PROFILE = {
+    name: 'Guest Creator',
+    bio: 'Welcome to my channel on UPLOAD & RATE!',
+    avatar: 'G'
+  };
+
+  var STORAGE_KEYS = {
+    profile: 'ur_profile_v1',
+    theme: 'ur_theme_v1'
+  };
+
+  function readStorage(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      if (!raw) return Object.assign({}, fallback);
+      return Object.assign({}, fallback, JSON.parse(raw));
+    } catch (err) {
+      return Object.assign({}, fallback);
+    }
+  }
+
+  function writeStorage(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (err) {
+      // Ignore storage errors (private mode / quota exceeded)
+    }
+  }
+
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function computeAverageRating(ratings) {
+    if (!Array.isArray(ratings) || ratings.length === 0) {
+      return 'No ratings';
+    }
+    var total = 0;
+    for (var i = 0; i < ratings.length; i++) {
+      total += ratings[i];
+    }
+    return (total / ratings.length).toFixed(1) + ' ★ (' + ratings.length + ')';
+  }
+
+  function initApp() {
+    var elements = {
+      appTitle: document.getElementById('app-title'),
+      accountBtn: document.getElementById('account-btn'),
+      accountModal: document.getElementById('account-modal'),
+      closeModalBtn: document.getElementById('close-modal-btn'),
+      videoFeed: document.getElementById('video-feed'),
+      searchInput: document.getElementById('search-input'),
+      uploadForm: document.getElementById('upload-form'),
+      videoTitleInput: document.getElementById('video-title'),
+      videoFileInput: document.getElementById('video-file'),
+      profileForm: document.getElementById('profile-form'),
+      channelNameInput: document.getElementById('channel-name'),
+      channelBioInput: document.getElementById('channel-bio'),
+      bgPicker: document.getElementById('theme-bg-picker'),
+      surfacePicker: document.getElementById('theme-surface-picker'),
+      textPicker: document.getElementById('theme-text-picker'),
+      accentPicker: document.getElementById('theme-accent-picker'),
+      resetThemeBtn: document.getElementById('reset-theme-btn'),
+      statusMessage: document.getElementById('status-message')
+    };
+
+    var state = {
+      profile: readStorage(STORAGE_KEYS.profile, DEFAULT_PROFILE),
+      theme: readStorage(STORAGE_KEYS.theme, DEFAULT_THEME),
+      searchQuery: '',
+      videos: [
+        {
+          id: 1,
+          title: 'Welcome to UPLOAD & RATE',
+          creator: 'Admin',
+          url: '',
+          ratings: [5, 5, 4]
+        }
+      ]
+    };
+
+    var objectUrls = [];
+
+    function setStatus(message) {
+      if (elements.statusMessage) {
+        elements.statusMessage.textContent = message;
+      }
+    }
+
+    function applyTheme(nextTheme) {
+      state.theme = Object.assign({}, DEFAULT_THEME, nextTheme);
+      var rootStyle = document.documentElement.style;
+
+      rootStyle.setProperty('--bg-color', state.theme.bg);
+      rootStyle.setProperty('--surface-color', state.theme.surface);
+      rootStyle.setProperty('--text-color', state.theme.text);
+      rootStyle.setProperty('--accent-color', state.theme.accent);
+
+      if (elements.bgPicker) elements.bgPicker.value = state.theme.bg;
+      if (elements.surfacePicker) elements.surfacePicker.value = state.theme.surface;
+      if (elements.textPicker) elements.textPicker.value = state.theme.text;
+      if (elements.accentPicker) elements.accentPicker.value = state.theme.accent;
+
+      writeStorage(STORAGE_KEYS.theme, state.theme);
+    }
+
+    function syncAccountUI() {
+      if (elements.appTitle) {
+        elements.appTitle.textContent = APP_NAME;
+      }
+      if (elements.accountBtn) {
+        elements.accountBtn.textContent = state.profile.avatar + ' · ' + state.profile.name;
+        elements.accountBtn.setAttribute('aria-label', 'Account: ' + state.profile.name);
+      }
+      if (elements.channelNameInput) {
+        elements.channelNameInput.value = state.profile.name;
+      }
+      if (elements.channelBioInput) {
+        elements.channelBioInput.value = state.profile.bio;
+      }
+    }
+
+    function openAccountModal() {
+      syncAccountUI();
+      if (elements.accountModal) {
+        elements.accountModal.classList.remove('hidden');
+      }
+    }
+
+    function closeAccountModal() {
+      if (elements.accountModal) {
+        elements.accountModal.classList.add('hidden');
+      }
+    }
+
+    function rateVideo(videoId, stars) {
+      var numStars = Number(stars);
+      if (isNaN(numStars)) return;
+      var clamped = Math.max(1, Math.min(5, numStars));
+
+      for (var i = 0; i < state.videos.length; i++) {
+        if (state.videos[i].id === videoId) {
+          state.videos[i].ratings.push(clamped);
+          renderFeed();
+          setStatus('Rated "' + state.videos[i].title + '" ' + clamped + '/5 stars.');
+          break;
+        }
+      }
+    }
+
+    function uploadVideo(title, file) {
+      if (!file) {
+        setStatus('Please choose a video file first.');
+        return false;
+      }
+
+      var url = URL.createObjectURL(file);
+      objectUrls.push(url);
+
+      var cleanTitle = (title || file.name || 'Untitled Video').trim();
+      var entry = {
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        title: cleanTitle,
+        creator: state.profile.name,
+        url: url,
+        ratings: []
+      };
+
+      state.videos.unshift(entry);
+      renderFeed();
+      setStatus('Uploaded "' + entry.title + '".');
+      return true;
+    }
+
+    function renderFeed() {
+      if (!elements.videoFeed) return;
+
+      var query = state.searchQuery.trim().toLowerCase();
+      var matches = state.videos.filter(function (video) {
+        return (
+          video.title.toLowerCase().indexOf(query) !== -1 ||
+          video.creator.toLowerCase().indexOf(query) !== -1
+        );
+      });
+
+      if (matches.length === 0) {
+        elements.videoFeed.innerHTML = '<p class="empty-msg">No videos found.</p>';
+        return;
+      }
+
+      var html = '';
+      for (var i = 0; i < matches.length; i++) {
+        var video = matches[i];
+        var mediaMarkup = video.url
+          ? '<video src="' + escapeHtml(video.url) + '" controls preload="metadata"></video>'
+          : '<div class="video-placeholder">Upload a video from your Account menu</div>';
+
+        var starButtons = '';
+        for (var s = 1; s <= 5; s++) {
+          starButtons +=
+            '<button type="button" class="star-btn" data-video-id="' +
+            video.id +
+            '" data-stars="' +
+            s +
+            '" aria-label="Rate ' +
+            s +
+            ' stars">★</button>';
+        }
+
+        html +=
+          '<article class="video-card" data-video-id="' + video.id + '">' +
+            mediaMarkup +
+            '<div class="video-info">' +
+              '<h3>' + escapeHtml(video.title) + '</h3>' +
+              '<p class="creator">By ' + escapeHtml(video.creator) + '</p>' +
+              '<div class="rating-row">' +
+                '<span class="avg-rating">' + escapeHtml(computeAverageRating(video.ratings)) + '</span>' +
+                '<div class="star-buttons">' + starButtons + '</div>' +
+              '</div>' +
+            '</div>' +
+          '</article>';
+      }
+
+      elements.videoFeed.innerHTML = html;
+    }
+
+    // Event bindings
+    if (elements.accountBtn) {
+      elements.accountBtn.addEventListener('click', openAccountModal);
+    }
+
+    if (elements.closeModalBtn) {
+      elements.closeModalBtn.addEventListener('click', closeAccountModal);
+    }
+
+    if (elements.accountModal) {
+      elements.accountModal.addEventListener('click', function (event) {
+        if (event.target === elements.accountModal) {
+          closeAccountModal();
+        }
+      });
+    }
+
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        closeAccountModal();
+      }
+    });
+
+    if (elements.profileForm) {
+      elements.profileForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var name = elements.channelNameInput ? elements.channelNameInput.value.trim() : '';
+        var bio = elements.channelBioInput ? elements.channelBioInput.value.trim() : '';
+
+        if (!name) name = DEFAULT_PROFILE.name;
+
+        state.profile = {
+          name: name,
+          bio: bio,
+          avatar: name.charAt(0).toUpperCase() || 'U'
+        };
+
+        writeStorage(STORAGE_KEYS.profile, state.profile);
+        syncAccountUI();
+        renderFeed();
+        setStatus('Channel profile saved.');
+      });
+    }
+
+    if (elements.uploadForm) {
+      elements.uploadForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var file =
+          elements.videoFileInput && elements.videoFileInput.files
+            ? elements.videoFileInput.files[0]
+            : null;
+        var title = elements.videoTitleInput ? elements.videoTitleInput.value : '';
+
+        if (uploadVideo(title, file)) {
+          elements.uploadForm.reset();
+          closeAccountModal();
+        }
+      });
+    }
+
+    if (elements.videoFeed) {
+      elements.videoFeed.addEventListener('click', function (event) {
+        var target = event.target;
+        while (target && target !== elements.videoFeed) {
+          if (target.classList && target.classList.contains('star-btn')) {
+            var id = Number(target.getAttribute('data-video-id'));
+            var stars = Number(target.getAttribute('data-stars'));
+            rateVideo(id, stars);
+            break;
+          }
+          target = target.parentNode;
+        }
+      });
+    }
+
+    if (elements.searchInput) {
+      elements.searchInput.addEventListener('input', function (event) {
+        state.searchQuery = event.target.value;
+        renderFeed();
+      });
+    }
+
+    function bindColorPicker(pickerEl, key) {
+      if (!pickerEl) return;
+      pickerEl.addEventListener('input', function (event) {
+        var updated = Object.assign({}, state.theme);
+        updated[key] = event.target.value;
+        applyTheme(updated);
+      });
+    }
+
+    bindColorPicker(elements.bgPicker, 'bg');
+    bindColorPicker(elements.surfacePicker, 'surface');
+    bindColorPicker(elements.textPicker, 'text');
+    bindColorPicker(elements.accentPicker, 'accent');
+
+    if (elements.resetThemeBtn) {
+      elements.resetThemeBtn.addEventListener('click', function () {
+        applyTheme(DEFAULT_THEME);
+        setStatus('Theme reset to Dark Black.');
+      });
+    }
+
+    window.addEventListener('beforeunload', function () {
+      for (var i = 0; i < objectUrls.length; i++) {
+        URL.revokeObjectURL(objectUrls[i]);
+      }
+      objectUrls = [];
+    });
+
+    // Initial render
+    applyTheme(state.theme);
+    syncAccountUI();
+    renderFeed();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initApp);
+  } else {
+    initApp();
+  }
+})();
